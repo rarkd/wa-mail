@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import express from "express";
 import { loadConfig } from "./src/config.js";
 import { EmailStore } from "./src/emailStore.js";
+import { createViewApp } from "./src/viewServer.js";
 import { WhatsAppManager } from "./src/whatsapp.js";
 
 function secretsMatch(expected, received) {
@@ -80,6 +81,7 @@ async function main() {
   const emailStore = new EmailStore({
     filePath: config.emailStorePath,
     retentionMs: config.emailRetentionMs,
+    maxInlineChars: config.viewMaxInlineChars,
   });
 
   const removed = await emailStore.pruneExpired();
@@ -89,6 +91,7 @@ async function main() {
 
   const waManager = new WhatsAppManager({ config, emailStore });
   const app = createApp({ config, emailStore, waManager });
+  const viewApp = createViewApp({ emailStore });
 
   const pruneInterval = setInterval(() => {
     emailStore
@@ -106,6 +109,18 @@ async function main() {
     console.log(`Webhook jalan di ${config.host}:${config.port}`);
   });
 
+  const viewServer = viewApp.listen(config.viewPort, config.viewHost, () => {
+    console.log(
+      `Website sekali lihat jalan di ${config.viewHost}:${config.viewPort} (${config.viewBaseUrl})`
+    );
+  });
+  viewServer.on("error", (err) => {
+    console.error(
+      `[View] Gagal menjalankan website sekali lihat di ${config.viewHost}:${config.viewPort}:`,
+      err?.message || err
+    );
+  });
+
   await waManager.start();
 
   let shuttingDown = false;
@@ -115,6 +130,7 @@ async function main() {
     console.log(`\nMenerima ${signal}, menutup server & WhatsApp dengan bersih...`);
     clearInterval(pruneInterval);
     server.close();
+    viewServer.close();
     await waManager.stop();
     process.exit(0);
   }

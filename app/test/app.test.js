@@ -11,6 +11,7 @@ import {
   formatEmailForWhatsApp,
 } from "../src/emailFormatter.js";
 import { EmailStore } from "../src/emailStore.js";
+import { createViewApp } from "../src/viewServer.js";
 import { WhatsAppManager } from "../src/whatsapp.js";
 import { createApp } from "../server.js";
 
@@ -59,6 +60,10 @@ test("loadConfig defaults to port 3030, 10m active, 3m rest, 3d retention", () =
   assert.equal(cfg.emailRetentionDays, 3);
   assert.equal(cfg.emailRetentionMs, 3 * 24 * 60 * 60 * 1000);
   assert.equal(cfg.waTestLog, false);
+  assert.equal(cfg.viewPort, 99);
+  assert.equal(cfg.viewHost, "127.0.0.1");
+  assert.equal(cfg.viewBaseUrl, "https://lacuk.ubung.my.id");
+  assert.equal(cfg.viewMaxInlineChars, 30);
 
   assert.equal(loadConfig({ WEBHOOK_SECRET: "sec" }, ["--test"]).waTestLog, true);
   assert.equal(loadConfig({ WEBHOOK_SECRET: "sec" }, ["--test-jid"]).waTestLog, true);
@@ -405,5 +410,98 @@ test("WhatsAppManager waTestLog prints incoming private & group JIDs without rep
     );
 
     await wa.stop();
+  });
+});
+
+test("View-once link triggers for >30 chars or HTML and burns after first view", async () => {
+  await withTempDir(async (dir) => {
+    const filePath = path.join(dir, "emails.json");
+    const store = new EmailStore({ filePath, maxInlineChars: 30 });
+
+    // 1. Short plain text (<= 30 chars, no HTML) -> inline in WA, no viewCode
+    const shortEmail = await store.addEmail({
+      from: "a@example.com",
+      to: "otp@ubung.my.id",
+      subject: "Short",
+      text: "Kode OTP 123456",
+    });
+    assert.equal(shortEmail.viewCode, null);
+    const shortWa = formatEmailForWhatsApp(shortEmail, {
+      viewBaseUrl: "https://lacuk.ubung.my.id",
+    });
+    assert.match(shortWa, /Kode OTP 123456/);
+    assert.doesNotMatch(shortWa, /lacuk\.ubung\.my\.id/);
+
+    // 2. Long plain text (> 30 chars) -> generates viewCode and link
+    const longEmail = await store.addEmail({
+      from: "b@example.com",
+      to: "long@ubung.my.id",
+      subject: "Panjang",
+      text: "Ini adalah pesan yang panjangnya melebihi 30 karakter.",
+    });
+    assert.ok(longEmail.viewCode);
+    const longWa = formatEmailForWhatsApp(longEmail, {
+      viewBaseUrl: "https://lacuk.ubung.my.id",
+    });
+    assert.match(longWa, new RegExp(`https://lacuk\\.ubung\\.my\\.id/${longEmail.viewCode}`));
+    assert.doesNotMatch(longWa, /Ini adalah pesan yang panjangnya/);
+
+    // 3. HTML content (even short) -> generates viewCode and stores HTML
+    const htmlEmail = await store.addEmail({
+      from: "c@example.com",
+      to: "html@ubung.my.id",
+      subject: "HTML Email",
+      text: "OTP 999888",
+      html: "<p>Halo <b>999888</b></p><script>alert(1)</script>",
+    });
+    assert.ok(htmlEmail.viewCode);
+    assert.equal(htmlEmail.hasHtml, true);
+
+    // Start view server on ephemeral port for testing
+    const viewApp = createViewApp({ emailStore: store });
+    const viewServer = viewApp.listen(0, "127.0.0.1");
+    await new Promise((resolve) => viewServer.once("listening", resolve));
+    const { port } = viewServer.address();
+
+    try {
+      // Link preview bot (WhatsApp) must NOT consume the one-time message
+      const previewRes = await fetch(`http://127.0.0.1:${port}/${htmlEmail.viewCode}`, {
+        headers: { "User-Agent": "WhatsApp/2.24.0 A" },
+      });
+      assert.equal(previewRes.status, 200);
+      const previewBody = await previewRes.text();
+      assert.doesNotMatch(previewBody, /999888/);
+
+      // Prefetch request must NOT consume
+      const prefetchRes = await fetch(`http://127.0.0.1:${port}/${htmlEmail.viewCode}`, {
+        headers: { "Sec-Purpose": "prefetch" },
+      });
+      assert.equal(prefetchRes.status, 200);
+
+      // First real open succeeds, renders sandboxed iframe, and burns content
+      const firstOpen = await fetch(`http://127.0.0.1:${port}/${htmlEmail.viewCode}`);
+      assert.equal(firstOpen.status, 200);
+      const firstHtml = await firstOpen.text();
+      assert.match(firstHtml, /<iframe sandbox=""/);
+      assert.match(firstHtml, /999888/);
+
+      // Second open returns 410 Gone
+      const secondOpen = await fetch(`http://127.0.0.1:${port}/${htmlEmail.viewCode}`);
+      assert.equal(secondOpen.status, 410);
+
+      // Long plain text email also opens once then burns
+      const longOpen = await fetch(`http://127.0.0.1:${port}/${longEmail.viewCode}`);
+      assert.equal(longOpen.status, 200);
+      assert.match(await longOpen.text(), /melebihi 30 karakter/);
+
+      const longSecond = await fetch(`http://127.0.0.1:${port}/${longEmail.viewCode}`);
+      assert.equal(longSecond.status, 410);
+
+      // Invalid/missing code returns 404
+      const missingRes = await fetch(`http://127.0.0.1:${port}/doesnotexist123`);
+      assert.equal(missingRes.status, 404);
+    } finally {
+      viewServer.close();
+    }
   });
 });

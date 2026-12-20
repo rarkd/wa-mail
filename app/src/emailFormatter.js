@@ -34,6 +34,12 @@ export function stripHtml(html) {
  * @param {number} [maxLength]
  * @returns {string}
  */
+export function containsHtml(text, html) {
+  if (html && String(html).trim().length > 0) return true;
+  if (!text) return false;
+  return /<\/?[a-z][\s\S]*?>/i.test(String(text));
+}
+
 export function extractEmailText(text, html, maxLength = 4000) {
   const raw = String(text || "").trim() || stripHtml(html);
   const normalized = raw.replace(/\r\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
@@ -61,11 +67,17 @@ export function extractOtpHint(subject, body) {
 
 /**
  * Format an email log record into a concise WhatsApp notification message.
+ * Uses a view-once link when the message contains HTML or exceeds maxInlineChars.
  * @param {object} email
- * @param {number} [maxBodyLength]
+ * @param {object} [options]
+ * @param {string} [options.viewBaseUrl]
+ * @param {number} [options.maxBodyLength]
  * @returns {string}
  */
-export function formatEmailForWhatsApp(email, maxBodyLength = 1200) {
+export function formatEmailForWhatsApp(
+  email,
+  { viewBaseUrl = "https://lacuk.ubung.my.id", maxBodyLength = 1200 } = {}
+) {
   const body = email.text || "(Tidak ada isi teks)";
   const trimmedBody =
     body.length > maxBodyLength ? `${body.slice(0, maxBodyLength - 3)}...` : body;
@@ -85,6 +97,16 @@ export function formatEmailForWhatsApp(email, maxBodyLength = 1200) {
     lines.push(`Kode/OTP: *${otp}*`);
   }
 
-  lines.push("", trimmedBody);
+  if (email.viewCode) {
+    const base = String(viewBaseUrl || "https://lacuk.ubung.my.id").replace(/\/+$/, "");
+    lines.push(
+      "",
+      "Pesan panjang / berisi HTML (sekali lihat):",
+      `${base}/${email.viewCode}`
+    );
+  } else {
+    lines.push("", trimmedBody);
+  }
+
   return lines.join("\n");
 }

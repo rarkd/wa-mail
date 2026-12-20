@@ -77,6 +77,13 @@ export function loadConfig(env = process.env, argv = process.argv.slice(2)) {
     parseNonNegativeNumber(env.WA_SEND_MAX_DELAY_MS, 8000)
   );
 
+  const viewPort = parsePositiveNumber(env.VIEW_PORT, 99);
+  const viewHost = (env.VIEW_HOST || "127.0.0.1").trim();
+  const viewBaseUrl = String(env.VIEW_BASE_URL || "https://lacuk.ubung.my.id")
+    .trim()
+    .replace(/\/+$/, "");
+  const viewMaxInlineChars = parseNonNegativeNumber(env.VIEW_MAX_INLINE_CHARS, 30);
+
   return {
     port,
     host,
@@ -90,6 +97,10 @@ export function loadConfig(env = process.env, argv = process.argv.slice(2)) {
     waSendMaxDelayMs,
     emailRetentionDays,
     emailRetentionMs: Math.round(emailRetentionDays * 24 * 60 * 60 * 1000),
+    viewPort,
+    viewHost,
+    viewBaseUrl,
+    viewMaxInlineChars,
     emailStorePath: env.EMAIL_STORE_PATH
       ? path.resolve(env.EMAIL_STORE_PATH)
       : path.join(APP_ROOT, "data", "emails.json"),

@@ -35,12 +35,14 @@ Fitur anti-ban & penyimpanan:
 - Log email disimpan di `app/data/emails.json` dengan retensi otomatis **3 hari** (chat WhatsApp tidak disimpan ke JSON).
 - Koneksi WhatsApp **tidak online 24 jam**: otomatis aktif **10 menit**, lalu istirahat (disconnect bersih tanpa logout) **3 menit**. Email yang masuk saat istirahat antre di JSON dan dikirim bertahap saat online kembali.
 - Bot hanya merespons perintah (`!status`, `!cek`, `!help`) dari nomor/grup whitelist (`WA_TARGET_JID` dan `WA_ALLOWED_JIDS`).
+- Pesan email yang **melebihi 30 karakter atau berisi HTML** diarahkan ke tautan sekali lihat `https://lacuk.ubung.my.id/<kode>` yang dilayani server lokal di `127.0.0.1:99`.
 
 ## 3. Tunnel (folder tunnel/)
 1. Cloudflare Zero Trust -> Networks -> Tunnels -> Create a tunnel -> Cloudflared, salin token.
 2. Di VPS: `./tunnel/run-cloudflared.sh TOKEN`
-3. Public Hostname: app.ubung.my.id -> HTTP -> localhost:3030
-4. Jangan pasang Cloudflare Access di hostname ini (webhook sudah dijaga secret).
+3. Public Hostname 1: `app.ubung.my.id` -> HTTP -> `localhost:3030`
+4. Public Hostname 2: `lacuk.ubung.my.id` -> HTTP -> `localhost:99`
+5. Jangan pasang Cloudflare Access di kedua hostname ini (webhook dijaga secret, tautan sekali lihat memakai kode acak).
 
 Tes dari luar: `curl -i -X POST https://app.ubung.my.id/webhook`
 Hasil 401 = tunnel dan aplikasi tersambung.

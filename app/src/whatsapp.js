@@ -356,7 +356,9 @@ export class WhatsAppManager {
           }
 
           const email = pending[i];
-          const text = formatEmailForWhatsApp(email);
+          const text = formatEmailForWhatsApp(email, {
+            viewBaseUrl: this.config.viewBaseUrl,
+          });
 
           try {
             await this._sendWithAntiBan(this.config.waTargetJid, text);

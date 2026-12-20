@@ -1,7 +1,18 @@
 import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { extractEmailText } from "./emailFormatter.js";
+import { containsHtml, extractEmailText } from "./emailFormatter.js";
+
+const MAX_STORED_HTML_CHARS = 500_000;
+
+function generateUniqueViewCode(existingEntries) {
+  const used = new Set(existingEntries.map((item) => item?.viewCode).filter(Boolean));
+  for (let i = 0; i < 10; i += 1) {
+    const candidate = crypto.randomBytes(9).toString("base64url");
+    if (!used.has(candidate)) return candidate;
+  }
+  return crypto.randomUUID().replace(/-/g, "");
+}
 
 /**
  * JSON store exclusively for incoming email logs (with automatic 3-day retention).
@@ -12,11 +23,18 @@ export class EmailStore {
    * @param {object} options
    * @param {string} options.filePath
    * @param {number} [options.retentionMs]
+   * @param {number} [options.maxInlineChars]
    * @param {() => number} [options.nowFn]
    */
-  constructor({ filePath, retentionMs = 3 * 24 * 60 * 60 * 1000, nowFn = Date.now }) {
+  constructor({
+    filePath,
+    retentionMs = 3 * 24 * 60 * 60 * 1000,
+    maxInlineChars = 30,
+    nowFn = Date.now,
+  }) {
     this.filePath = filePath;
     this.retentionMs = retentionMs;
+    this.maxInlineChars = maxInlineChars;
     this.nowFn = nowFn;
     this._queue = Promise.resolve();
   }
@@ -91,6 +109,22 @@ export class EmailStore {
       const now = this.nowFn();
       const existing = this._filterExpired(await this._readRaw(), now);
 
+      const plainText = extractEmailText(payload.text, payload.html);
+      const hasHtml = containsHtml(payload.text, payload.html);
+      const needsViewOnce = hasHtml || plainText.length > this.maxInlineChars;
+
+      let storedHtml = null;
+      if (needsViewOnce && hasHtml) {
+        const rawHtml =
+          payload.html && String(payload.html).trim()
+            ? String(payload.html)
+            : String(payload.text || "");
+        storedHtml =
+          rawHtml.length > MAX_STORED_HTML_CHARS
+            ? rawHtml.slice(0, MAX_STORED_HTML_CHARS)
+            : rawHtml;
+      }
+
       const entry = {
         id: crypto.randomUUID(),
         receivedAt: new Date(now).toISOString(),
@@ -98,7 +132,11 @@ export class EmailStore {
         from: String(payload.from || ""),
         to: String(payload.to || ""),
         subject: String(payload.subject || ""),
-        text: extractEmailText(payload.text, payload.html),
+        text: plainText,
+        html: storedHtml,
+        hasHtml,
+        viewCode: needsViewOnce ? generateUniqueViewCode(existing) : null,
+        viewConsumedAt: null,
         date: payload.date ? String(payload.date) : null,
         waStatus: shouldDeliverToWa ? "pending" : "skipped",
         waSentAt: null,
@@ -190,6 +228,53 @@ export class EmailStore {
         .slice()
         .sort((a, b) => b.receivedAtMs - a.receivedAtMs)
         .slice(0, limit);
+    });
+  }
+
+  /**
+   * Atomically consume a view-once code. Returns the email snapshot once, then burns its body/HTML.
+   * @param {string} code
+   * @returns {Promise<{status: "ok" | "consumed" | "not_found", email?: object, consumedAt?: string}>}
+   */
+  consumeViewOnce(code) {
+    return this._enqueue(async () => {
+      const now = this.nowFn();
+      const existing = await this._readRaw();
+      const kept = this._filterExpired(existing, now);
+      const target = kept.find((entry) => entry.viewCode === code);
+
+      if (!target) {
+        if (kept.length !== existing.length) {
+          await this._writeAtomic(kept);
+        }
+        return { status: "not_found" };
+      }
+
+      if (target.viewConsumedAt) {
+        if (kept.length !== existing.length) {
+          await this._writeAtomic(kept);
+        }
+        return { status: "consumed", consumedAt: target.viewConsumedAt };
+      }
+
+      const snapshot = {
+        id: target.id,
+        from: target.from,
+        to: target.to,
+        subject: target.subject,
+        text: target.text,
+        html: target.html || null,
+        hasHtml: Boolean(target.hasHtml),
+        date: target.date || target.receivedAt,
+        receivedAt: target.receivedAt,
+      };
+
+      target.viewConsumedAt = new Date(now).toISOString();
+      target.html = null;
+      target.text = "[Konten sudah dibuka (sekali lihat)]";
+      await this._writeAtomic(kept);
+
+      return { status: "ok", email: snapshot };
     });
   }
 
