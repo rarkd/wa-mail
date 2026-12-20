@@ -35,14 +35,26 @@ function parseNonNegativeNumber(raw, fallback) {
   return Number.isFinite(parsed) && parsed >= 0 ? parsed : fallback;
 }
 
+function parseBoolean(raw, fallback = false) {
+  if (raw === undefined || raw === null || String(raw).trim() === "") {
+    return fallback;
+  }
+  return ["1", "true", "yes", "on"].includes(String(raw).trim().toLowerCase());
+}
+
 /**
- * Load application configuration from environment variables.
+ * Load application configuration from environment variables and CLI flags.
  * @param {NodeJS.ProcessEnv} [env]
+ * @param {string[]} [argv]
  */
-export function loadConfig(env = process.env) {
+export function loadConfig(env = process.env, argv = process.argv.slice(2)) {
   const port = parsePositiveNumber(env.PORT, 3030);
   const host = (env.HOST || "127.0.0.1").trim();
   const webhookSecret = env.WEBHOOK_SECRET || "";
+  const waTestLog =
+    argv.includes("--test") ||
+    argv.includes("--test-jid") ||
+    parseBoolean(env.WA_TEST_LOG, false);
 
   const waTargetJid = normalizeJid(env.WA_TARGET_JID);
   const extraAllowed = String(env.WA_ALLOWED_JIDS || "")
@@ -71,6 +83,7 @@ export function loadConfig(env = process.env) {
     webhookSecret,
     waTargetJid,
     waAllowedJids,
+    waTestLog,
     waActiveMs: Math.round(waActiveMinutes * 60 * 1000),
     waRestMs: Math.round(waRestMinutes * 60 * 1000),
     waSendMinDelayMs,

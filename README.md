@@ -16,6 +16,10 @@ Gmail -> Cloudflare Email Routing -> Email Worker -> HTTPS POST -> Tunnel -> apl
     # Isi WA_TARGET_JID di .env (mis. 6281234567890@s.whatsapp.net atau ID grup @g.us)
     node server.js                # scan QR code WhatsApp yang muncul di terminal
 
+Cek JID pribadi / JID grup dari log WA masuk (mode test):
+    node server.js --test         # atau: npm run wa:test / set WA_TEST_LOG=true di .env
+    # Lalu kirim pesan ke bot atau di grup; JID pengirim & JID grup akan tampil di terminal.
+
 Tes lokal:
     curl -X POST http://localhost:3030/webhook \
       -H "Content-Type: application/json" \

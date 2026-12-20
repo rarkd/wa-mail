@@ -58,6 +58,11 @@ test("loadConfig defaults to port 3030, 10m active, 3m rest, 3d retention", () =
   assert.equal(cfg.waRestMs, 3 * 60 * 1000);
   assert.equal(cfg.emailRetentionDays, 3);
   assert.equal(cfg.emailRetentionMs, 3 * 24 * 60 * 60 * 1000);
+  assert.equal(cfg.waTestLog, false);
+
+  assert.equal(loadConfig({ WEBHOOK_SECRET: "sec" }, ["--test"]).waTestLog, true);
+  assert.equal(loadConfig({ WEBHOOK_SECRET: "sec" }, ["--test-jid"]).waTestLog, true);
+  assert.equal(loadConfig({ WEBHOOK_SECRET: "sec", WA_TEST_LOG: "true" }, []).waTestLog, true);
 });
 
 test("EmailStore enforces 3-day retention and stores only email logs", async () => {
@@ -313,5 +318,92 @@ test("Webhook endpoint validates X-Webhook-Secret and queues email", async () =>
     } finally {
       server.close();
     }
+  });
+});
+
+test("WhatsAppManager waTestLog prints incoming private & group JIDs without replying to strangers or saving chats", async () => {
+  await withTempDir(async (dir) => {
+    const filePath = path.join(dir, "emails.json");
+    const store = new EmailStore({ filePath });
+    const sock = createMockSocket();
+    sock.user = { id: "628000000000:1@s.whatsapp.net" };
+    sock.groupFetchAllParticipating = async () => ({
+      "120363012345678901@g.us": { subject: "Grup OTP Ubung" },
+    });
+
+    const logs = [];
+    const cfg = {
+      ...loadConfig(
+        {
+          WEBHOOK_SECRET: "secret",
+          WA_TARGET_JID: "628111111111@s.whatsapp.net",
+        },
+        ["--test"]
+      ),
+      waActiveMs: 60_000,
+      waRestMs: 60_000,
+      waSendMinDelayMs: 0,
+      waSendMaxDelayMs: 0,
+    };
+
+    const wa = new WhatsAppManager({
+      config: cfg,
+      emailStore: store,
+      createSocket: async () => sock,
+      sleepFn: async () => {},
+      logger: {
+        log: (...args) => logs.push(args.join(" ")),
+        warn: (...args) => logs.push(args.join(" ")),
+        error: (...args) => logs.push(args.join(" ")),
+      },
+    });
+
+    await wa.start();
+    sock.ev.emit("connection.update", { connection: "open" });
+    await new Promise((r) => setTimeout(r, 20));
+
+    // Private message from non-whitelisted sender
+    sock.ev.emit("messages.upsert", {
+      type: "notify",
+      messages: [
+        {
+          key: { remoteJid: "628999999999@s.whatsapp.net", fromMe: false },
+          pushName: "Budi",
+          message: { conversation: "tes jid pribadi" },
+        },
+      ],
+    });
+
+    // Group message from non-whitelisted group
+    sock.ev.emit("messages.upsert", {
+      type: "notify",
+      messages: [
+        {
+          key: {
+            remoteJid: "120363012345678901@g.us",
+            participant: "628888888888@s.whatsapp.net",
+            fromMe: false,
+          },
+          pushName: "Ani",
+          message: { conversation: "halo grup" },
+        },
+      ],
+    });
+
+    await new Promise((r) => setTimeout(r, 20));
+
+    // Never replies to non-whitelisted messages and never writes WA chat to JSON
+    assert.equal(sock.sentMessages.length, 0);
+    assert.equal((await store.getRecentEmails(10)).length, 0);
+
+    const joinedLogs = logs.join("\n");
+    assert.match(joinedLogs, /120363012345678901@g\.us => Grup OTP Ubung/);
+    assert.match(joinedLogs, /tipe=PRIBADI \| jid=628999999999@s\.whatsapp\.net/);
+    assert.match(
+      joinedLogs,
+      /tipe=GRUP \| jid_grup=120363012345678901@g\.us \| pengirim=628888888888@s\.whatsapp\.net/
+    );
+
+    await wa.stop();
   });
 });

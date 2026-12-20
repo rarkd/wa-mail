@@ -71,6 +71,11 @@ async function main() {
       "[Peringatan] WA_TARGET_JID belum diatur. Email tetap disimpan ke JSON (3 hari), tetapi tidak diteruskan ke WhatsApp."
     );
   }
+  if (config.waTestLog) {
+    console.log(
+      "[WA-TEST] Mode test log aktif: semua pesan WA masuk beserta JID/JID grup akan dicetak ke terminal (non-whitelist tetap tidak dibalas)."
+    );
+  }
 
   const emailStore = new EmailStore({
     filePath: config.emailStorePath,

@@ -3,6 +3,7 @@ import {
   DisconnectReason,
   fetchLatestBaileysVersion,
   isJidBroadcast,
+  isJidGroup,
   isJidMetaAI,
   isJidNewsletter,
   isJidStatusBroadcast,
@@ -230,6 +231,11 @@ export class WhatsAppManager {
       );
 
       this._startActiveWindow(token);
+      if (this.config.waTestLog) {
+        this._logTestDiagnostics().catch((err) => {
+          this.logger.warn("[WA-TEST] Gagal memuat daftar grup:", err?.message || err);
+        });
+      }
       this.requestDrain();
       return;
     }
@@ -418,6 +424,49 @@ export class WhatsAppManager {
     await this.sock.sendMessage(jid, { text });
   }
 
+  async _logTestDiagnostics() {
+    const sock = this.sock;
+    if (!sock) return;
+
+    this.logger.log(`[WA-TEST] JID akun bot: ${sock.user?.id || "-"}`);
+    if (typeof sock.groupFetchAllParticipating !== "function") return;
+
+    const groups = await sock.groupFetchAllParticipating();
+    const entries = Object.entries(groups || {});
+    if (entries.length === 0) {
+      this.logger.log("[WA-TEST] Bot belum bergabung di grup mana pun.");
+      return;
+    }
+
+    this.logger.log(`[WA-TEST] Daftar grup (${entries.length}):`);
+    for (const [jid, meta] of entries) {
+      this.logger.log(`[WA-TEST]   ${jid} => ${meta?.subject || "(Tanpa nama)"}`);
+    }
+  }
+
+  _logIncomingMessageForTest(msg, text) {
+    const key = msg.key || {};
+    const remoteJid = key.remoteJid || "-";
+    const isGroup = isJidGroup(remoteJid);
+    const senderJid = isGroup
+      ? key.participantAlt || key.participant || "-"
+      : key.remoteJidAlt || remoteJid;
+    const whitelisted = this._isWhitelisted(key);
+    const preview = text ? text.replace(/\s+/g, " ").slice(0, 120) : "(non-teks)";
+
+    this.logger.log(
+      [
+        `[WA-TEST] Pesan masuk`,
+        `tipe=${isGroup ? "GRUP" : "PRIBADI"}`,
+        isGroup ? `jid_grup=${remoteJid}` : `jid=${remoteJid}`,
+        `pengirim=${senderJid}`,
+        `nama="${msg.pushName || "-"}"`,
+        `whitelist=${whitelisted ? "YA" : "TIDAK"}`,
+        `isi="${preview}"`,
+      ].join(" | ")
+    );
+  }
+
   _isWhitelisted(key) {
     const candidates = [
       key?.remoteJid,
@@ -437,10 +486,14 @@ export class WhatsAppManager {
       if (!msg?.message || key?.fromMe || !key?.remoteJid) continue;
       if (isJidBroadcast(key.remoteJid) || isJidStatusBroadcast(key.remoteJid)) continue;
 
+      const text = extractMessageText(msg.message);
+      if (this.config.waTestLog) {
+        this._logIncomingMessageForTest(msg, text);
+      }
+
       // Anti-ban: silently ignore anyone outside the whitelist
       if (!this._isWhitelisted(key)) continue;
 
-      const text = extractMessageText(msg.message);
       if (!text.startsWith("!")) continue;
 
       const now = this.nowFn();
